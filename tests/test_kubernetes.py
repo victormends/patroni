@@ -11,6 +11,8 @@ from unittest.mock import Mock, mock_open, patch
 
 import urllib3
 
+from urllib3.exceptions import ReadTimeoutError
+
 from patroni.dcs import get_dcs
 from patroni.dcs.kubernetes import Cluster, k8s_client, k8s_config, K8sConfig, K8sConnectionFailed, \
     K8sException, K8sObject, Kubernetes, KubernetesError, KubernetesRetriableException, Retry, \
@@ -645,3 +647,36 @@ class TestCacheBuilder(BaseTestKubernetes):
     def test_readers_wait_after_kill_stream(self):
         for cluster in read_after_kill_stream(self.k._kinds, self.k.get_cluster):
             self.assertEqual(cluster.leader_name, 'p-0')
+
+    @patch.object(k8s_client.CoreV1Api, 'list_namespaced_config_map', mock_list_namespaced_config_map, create=True)
+    def test_watch_read_timeout(self):
+        cache = self.k._kinds
+        with patch.object(cache, '_func', return_value=urllib3.HTTPResponse()) as mock_func:
+            cache._watch('1')
+            mock_func.assert_called_once_with(
+                _request_timeout=(self.k._retry.deadline, self.k.ttl),
+                _preload_content=False, watch=True, resource_version='1'
+            )
+
+        pool_manager = self.k._api._api_client.pool_manager
+
+        def fake_func(**kw):
+            if kw.get('watch'):
+                return pool_manager.urlopen(
+                    'GET', server.url, preload_content=False, retries=False,
+                    timeout=urllib3.Timeout(connect=kw['_request_timeout'][0], read=kw['_request_timeout'][1]))
+            return mock_list_namespaced_config_map()
+
+        with HangingHTTPServer(b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n') as server, \
+                patch.dict(pool_manager.connection_pool_kw, socket_options=None), \
+                patch.object(self.k, '_ttl', 0.1), \
+                patch.object(cache, '_func', side_effect=fake_func):
+            self.assertRaises(ReadTimeoutError, cache._do_watch, '1')
+
+            with patch('patroni.dcs.kubernetes.logger.debug') as mock_debug, \
+                    patch('patroni.dcs.kubernetes.logger.error') as mock_error:
+                cache._build_cache()
+                mock_debug.assert_called_once_with('Watch request timed out')
+                mock_error.assert_not_called()
+            with cache._condition:
+                self.assertFalse(cache.is_ready())

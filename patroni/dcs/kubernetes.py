@@ -20,7 +20,7 @@ import urllib3
 import yaml
 
 from urllib3.connection import HTTPConnection
-from urllib3.exceptions import HTTPError
+from urllib3.exceptions import HTTPError, ReadTimeoutError
 
 from ..collections import EMPTY_DICT
 from ..exceptions import DCSError
@@ -621,7 +621,7 @@ class ObjectCache(WatchStreamThread):
             raise
 
     def _watch(self, resource_version: str) -> urllib3.HTTPResponse:
-        return self._func(_request_timeout=(self._retry.deadline, urllib3.Timeout.DEFAULT_TIMEOUT),
+        return self._func(_request_timeout=(self._retry.deadline, self._dcs.ttl),
                           _preload_content=False, watch=True, resource_version=resource_version)
 
     def set(self, name: str, value: K8sObject) -> Tuple[bool, Optional[K8sObject]]:
@@ -703,6 +703,8 @@ class ObjectCache(WatchStreamThread):
             self._do_watch(objects.metadata.resource_version)
         except WatchInterrupted:
             logger.debug('Watch request interrupted')
+        except ReadTimeoutError:
+            logger.debug('Watch request timed out')
         finally:
             with self._condition:
                 self._is_ready = False
