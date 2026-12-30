@@ -81,7 +81,8 @@ class NamedConnection:
                 # When connected via unix socket, psycopg2 can't recognize 'connection lost' and leaves
                 # `self._connection.closed == 0`, but the generic exception is raised. It doesn't make
                 # sense to continue with existing connection and we will close it, to avoid its reuse.
-                if type(exc) in (psycopg.DatabaseError, psycopg.OperationalError):
+                if (isinstance(exc, (psycopg.OperationalError, psycopg.InternalError))
+                        or type(exc) is psycopg.DatabaseError):
                     self.close()
                 else:
                     raise exc

@@ -11,7 +11,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from psycopg2 import connection, cursor
 
 __all__ = ['connect', 'parse_conninfo', 'quote_ident', 'quote_literal',
-           'DatabaseError', 'Error', 'OperationalError', 'ProgrammingError']
+           'DatabaseError', 'Error', 'InternalError', 'OperationalError', 'ProgrammingError']
 
 _legacy = False
 try:
@@ -20,7 +20,7 @@ try:
     from . import MIN_PSYCOPG2, parse_version
     if parse_version(__version__) < MIN_PSYCOPG2:
         raise ImportError
-    from psycopg2 import connect as _connect, DatabaseError, Error, OperationalError, ProgrammingError
+    from psycopg2 import connect as _connect, DatabaseError, Error, InternalError, OperationalError, ProgrammingError
     from psycopg2.extensions import adapt
 
     try:
@@ -72,7 +72,7 @@ try:
 except ImportError:
     import types
 
-    from psycopg import DatabaseError, Error, OperationalError, ProgrammingError, sql
+    from psycopg import DatabaseError, Error, InternalError, OperationalError, ProgrammingError, sql
     # isort: off
     from psycopg import connect as __connect  # pyright: ignore [reportUnknownVariableType]
     from psycopg.conninfo import conninfo_to_dict as _parse_conninfo

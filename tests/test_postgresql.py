@@ -29,6 +29,7 @@ from patroni.postgresql import PgIsReadyStatus, Postgresql
 from patroni.postgresql.bootstrap import Bootstrap
 from patroni.postgresql.callback_executor import CallbackAction
 from patroni.postgresql.config import _conninfo_dsn_parse, _false_validator, ConfigHandler, ConfigWriter, get_param_diff
+from patroni.postgresql.connection import ConnectionPool
 from patroni.postgresql.misc import PostgresqlRole, PostgresqlState
 from patroni.postgresql.postmaster import PostmasterProcess
 from patroni.postgresql.validator import _get_postgres_guc_validators, _load_postgres_gucs_validators, \
@@ -1877,3 +1878,49 @@ class TestPostgresqlStateMetrics(unittest.TestCase):
                 actual_value = state.index
                 self.assertEqual(actual_value, expected_value,
                                  f"Metrics value for {state} changed from {expected_value} to {actual_value}")
+
+
+class TestNamedConnection(unittest.TestCase):
+
+    def _make_named_connection(self, exc):
+        mock_cursor = MagicMock()
+        mock_cursor.__enter__.return_value = mock_cursor
+        mock_cursor.execute.side_effect = exc
+
+        mock_conn = MagicMock()
+        mock_conn.closed = 0
+        mock_conn.cursor.return_value = mock_cursor
+        mock_cursor.connection = mock_conn
+
+        pool = ConnectionPool()
+        named_conn = pool.get('restapi')
+        named_conn._connection = mock_conn
+        return named_conn, mock_conn
+
+    def test_query_closes_connection_on_internal_and_operational_errors(self):
+        class InternalError_(psycopg.InternalError):
+            pass
+
+        class OperationalError_(psycopg.OperationalError):
+            pass
+
+        for exc_cls in (psycopg.DatabaseError, psycopg.OperationalError, OperationalError_,
+                        psycopg.InternalError, InternalError_):
+            with self.subTest(exc_cls=exc_cls):
+                named_conn, mock_conn = self._make_named_connection(exc_cls('boom'))
+                with self.assertRaises(PostgresConnectionException):
+                    named_conn.query('SELECT 1')
+                mock_conn.close.assert_called_once_with()
+                self.assertIsNone(named_conn._connection)
+
+    def test_query_preserves_non_connection_database_errors(self):
+        class ProgrammingError_(psycopg.ProgrammingError):
+            pass
+
+        for exc_cls in (psycopg.ProgrammingError, ProgrammingError_):
+            with self.subTest(exc_cls=exc_cls):
+                named_conn, mock_conn = self._make_named_connection(exc_cls('syntax error'))
+                with self.assertRaises(exc_cls):
+                    named_conn.query('SELECT 1')
+                mock_conn.close.assert_not_called()
+                self.assertIs(named_conn._connection, mock_conn)
